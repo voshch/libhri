@@ -47,7 +47,13 @@ target_include_directories(${HRI_MODULE_NAME} PRIVATE
   ${Python3_NumPy_INCLUDE_DIRS}
   ${PROJECT_NAME}_FOUND_INCLUDE_DIRS
 )
-ament_target_dependencies(${HRI_MODULE_NAME} PUBLIC ${${PROJECT_NAME}_FOUND_BUILD_DEPENDS})
+target_include_directories(${HRI_MODULE_NAME} PUBLIC ${hri_INCLUDE_DIRS})
+target_link_libraries(${HRI_MODULE_NAME} PUBLIC
+  ${hri_LIBRARIES}
+  rclcpp::rclcpp
+  ${builtin_interfaces_TARGETS}
+  ${geometry_msgs_TARGETS}
+)
 target_link_libraries(${HRI_MODULE_NAME} PRIVATE ${OpenCV_LIBRARIES} Python3::Python)
 install(TARGETS ${HRI_MODULE_NAME}
   LIBRARY DESTINATION "${PYTHON_INSTALL_DIR}/${HRI_MODULE_NAME}"

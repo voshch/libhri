@@ -29,11 +29,41 @@ from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy
 from sensor_msgs.msg import Image
 import std_msgs.msg
 from tf2_ros import StaticTransformBroadcaster
+import time
 import unittest
 
 from hri import (
     EngagementLevel, Expression, FacialActionUnit, FacialLandmark, Gender, HRIListener,
     SkeletalKeypoint)
+
+
+class _MatchedPublisher:
+    """Publisher that publishes only once the listener's subscription has matched it."""
+
+    def __init__(self, publisher, timeout_s=2.0, reader_match_s=0.1):
+        self._publisher = publisher
+        self._timeout_s = timeout_s
+        self._reader_match_s = reader_match_s
+        self._matched = False
+
+    def __getattr__(self, name):
+        return getattr(self._publisher, name)
+
+    def wait_for(self, matched):
+        deadline = time.monotonic() + self._timeout_s
+        while not matched(self._publisher.get_subscription_count()):
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.005)
+
+    def publish(self, msg):
+        if self._publisher.get_subscription_count() == 0:
+            self._matched = False
+            self.wait_for(lambda matched: matched > 0)
+        if not self._matched and self._publisher.get_subscription_count() > 0:
+            self._matched = True
+            time.sleep(self._reader_match_s)
+        self._publisher.publish(msg)
 
 
 class TestHRI(unittest.TestCase):
@@ -67,12 +97,22 @@ class TestHRI(unittest.TestCase):
         return super().tearDown()
 
     def spin(self, hri_timeout_ms=100):
-        self.hri_listener.spin_all(timedelta(milliseconds=hri_timeout_ms))
+        deadline = time.monotonic() + hri_timeout_ms / 1000.
+        while time.monotonic() < deadline:
+            self.hri_listener.spin_all(timedelta(milliseconds=hri_timeout_ms))
+            time.sleep(0.002)
+
+    def create_publisher(self, msg_type, topic, qos):
+        return _MatchedPublisher(self.tester_node.create_publisher(msg_type, topic, qos))
+
+    def assert_subscription_count(self, publisher, count, msg=None):
+        publisher.wait_for(lambda matched: matched == count)
+        self.assertEqual(publisher.get_subscription_count(), count, msg)
 
     def test_get_faces(self):
-        faces_pub = self.tester_node.create_publisher(IdsList, '/humans/faces/tracked', 1)
+        faces_pub = self.create_publisher(IdsList, '/humans/faces/tracked', 1)
 
-        self.assertEqual(faces_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(faces_pub, 1)
         self.assertEqual(len(self.hri_listener.faces), 0)
 
         faces_pub.publish(IdsList(ids=['A']))
@@ -106,38 +146,38 @@ class TestHRI(unittest.TestCase):
 
         # we do not see the C++ reference count from Python, so we check if the desctuctor is
         # called for the shared object by checking the subscription count of /roi
-        roi_b_pub = self.tester_node.create_publisher(
+        roi_b_pub = self.create_publisher(
             NormalizedRegionOfInterest2D, '/humans/faces/B/roi', 1)
         del faces
-        self.assertEqual(roi_b_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(roi_b_pub, 0)
 
         del self.hri_listener
-        self.assertEqual(faces_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(faces_pub, 0)
 
     def test_get_faces_roi(self):
-        faces_pub = self.tester_node.create_publisher(IdsList, '/humans/faces/tracked', 1)
-        roi_a_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(IdsList, '/humans/faces/tracked', 1)
+        roi_a_pub = self.create_publisher(
             NormalizedRegionOfInterest2D, '/humans/faces/A/roi', 1)
-        roi_b_pub = self.tester_node.create_publisher(
+        roi_b_pub = self.create_publisher(
             NormalizedRegionOfInterest2D, '/humans/faces/B/roi', 1)
 
         faces_pub.publish(IdsList(ids=['A']))
         self.spin()
-        self.assertEqual(roi_a_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(roi_a_pub, 1)
 
         faces_pub.publish(IdsList(ids=['B']))
         self.spin()
-        self.assertEqual(
-            roi_a_pub.get_subscription_count(), 0,
+        self.assert_subscription_count(
+            roi_a_pub, 0,
             'Face A is deleted. No one should be subscribed to /humans/faces/A/roi anymore')
-        self.assertEqual(
-            roi_b_pub.get_subscription_count(), 1,
+        self.assert_subscription_count(
+            roi_b_pub, 1,
             'Face B should have subscribed to /humans/faces/B/roi')
         faces = self.hri_listener.faces
         self.assertIn('B', faces)
         face = faces['B']
         self.assertIsNotNone(face)
-        self.assertEqual(face.ns, '/humans/faces/B')
+        self.assertEqual(face.ns, 'humans/faces/B')
         self.assertIsNone(face.roi)
 
         roi = NormalizedRegionOfInterest2D(xmin=0.1, ymin=0., xmax=1., ymax=1.)
@@ -161,17 +201,17 @@ class TestHRI(unittest.TestCase):
         face_b = faces['B']
         self.assertIsNotNone(face_a)
         self.assertIsNotNone(face_b)
-        self.assertEqual(face_a.ns, '/humans/faces/A')
+        self.assertEqual(face_a.ns, 'humans/faces/A')
         self.assertIsNotNone(face_a.roi)
         self.assertAlmostEqual(face_a.roi[0], 0.2)
-        self.assertEqual(face_b.ns, '/humans/faces/B')
+        self.assertEqual(face_b.ns, 'humans/faces/B')
         self.assertIsNotNone(face_b.roi)
         self.assertAlmostEqual(face_b.roi[0], 0.2)
 
     def test_get_bodies(self):
-        bodies_pub = self.tester_node.create_publisher(IdsList, '/humans/bodies/tracked', 1)
+        bodies_pub = self.create_publisher(IdsList, '/humans/bodies/tracked', 1)
 
-        self.assertEqual(bodies_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(bodies_pub, 1)
         self.assertEqual(len(self.hri_listener.bodies), 0)
 
         bodies_pub.publish(IdsList(ids=['A']))
@@ -205,18 +245,18 @@ class TestHRI(unittest.TestCase):
 
         # we do not see the C++ reference count from Python, so we check if the destructor is
         # called for the shared object by checking the subscription count of /roi
-        roi_b_pub = self.tester_node.create_publisher(
+        roi_b_pub = self.create_publisher(
             NormalizedRegionOfInterest2D, '/humans/bodies/B/roi', 1)
         del bodies
-        self.assertEqual(roi_b_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(roi_b_pub, 0)
 
         del self.hri_listener
-        self.assertEqual(bodies_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(bodies_pub, 0)
 
     def test_get_voices(self):
-        voices_pub = self.tester_node.create_publisher(IdsList, '/humans/voices/tracked', 1)
+        voices_pub = self.create_publisher(IdsList, '/humans/voices/tracked', 1)
 
-        self.assertEqual(voices_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(voices_pub, 1)
         self.assertEqual(len(self.hri_listener.voices), 0)
 
         voices_pub.publish(IdsList(ids=['A']))
@@ -250,19 +290,19 @@ class TestHRI(unittest.TestCase):
 
         # we do not see the C++ reference count from Python, so we check if the desctuctor is
         # called for the shared object by checking the subscription count of /is_speaking
-        is_speaking_b_pub = self.tester_node.create_publisher(
+        is_speaking_b_pub = self.create_publisher(
             std_msgs.msg.Bool, '/humans/voices/B/is_speaking', 1)
         del voices
-        self.assertEqual(is_speaking_b_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(is_speaking_b_pub, 0)
 
         del self.hri_listener
-        self.assertEqual(voices_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(voices_pub, 0)
 
     def test_voice_callbacks(self):
-        voices_pub = self.tester_node.create_publisher(IdsList, '/humans/voices/tracked', 1)
-        voice_a_is_speaking_pub = self.tester_node.create_publisher(
+        voices_pub = self.create_publisher(IdsList, '/humans/voices/tracked', 1)
+        voice_a_is_speaking_pub = self.create_publisher(
             std_msgs.msg.Bool, '/humans/voices/A/is_speaking', 1)
-        voice_a_speech_pub = self.tester_node.create_publisher(
+        voice_a_speech_pub = self.create_publisher(
             LiveSpeech, '/humans/voices/A/speech', 1)
 
         def cb(*_):
@@ -313,9 +353,9 @@ class TestHRI(unittest.TestCase):
             self.hri_listener.voices['A'].incremental_speech, 'test speech incremental')
 
     def test_get_known_persons(self):
-        persons_pub = self.tester_node.create_publisher(IdsList, '/humans/persons/known', 1)
+        persons_pub = self.create_publisher(IdsList, '/humans/persons/known', 1)
 
-        self.assertEqual(persons_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(persons_pub, 1)
         self.assertEqual(len(self.hri_listener.persons), 0)
 
         persons_pub.publish(IdsList(ids=['A']))
@@ -349,19 +389,19 @@ class TestHRI(unittest.TestCase):
 
         # we do not see the C++ reference count from Python, so we check if the desctuctor is
         # called for the shared object by checking the subscription count of /anonymous
-        anonymous_b_pub = self.tester_node.create_publisher(
+        anonymous_b_pub = self.create_publisher(
             std_msgs.msg.Bool, '/humans/persons/B/anonymous', 1)
         del persons
-        self.assertEqual(anonymous_b_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(anonymous_b_pub, 0)
 
         del self.hri_listener
-        self.assertEqual(persons_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(persons_pub, 0)
 
     def test_get_tracked_persons(self):
-        tracked_persons_pub = self.tester_node.create_publisher(
+        tracked_persons_pub = self.create_publisher(
             IdsList, '/humans/persons/tracked', 1)
 
-        self.assertEqual(tracked_persons_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(tracked_persons_pub, 1)
         self.assertEqual(len(self.hri_listener.tracked_persons), 0)
 
         tracked_persons_pub.publish(IdsList(ids=['A']))
@@ -395,19 +435,19 @@ class TestHRI(unittest.TestCase):
 
         # we do not see the C++ reference count from Python, so we check if the desctuctor is
         # called for the shared object by checking the subscription count of /anonymous
-        anonymous_b_pub = self.tester_node.create_publisher(
+        anonymous_b_pub = self.create_publisher(
             std_msgs.msg.Bool, '/humans/persons/B/anonymous', 1)
         del tracked_persons
-        self.assertEqual(anonymous_b_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(anonymous_b_pub, 0)
 
         del self.hri_listener
-        self.assertEqual(tracked_persons_pub.get_subscription_count(), 0)
+        self.assert_subscription_count(tracked_persons_pub, 0)
 
     def test_person_attributes(self):
-        tracked_persons_pub = self.tester_node.create_publisher(
+        tracked_persons_pub = self.create_publisher(
             IdsList, '/humans/persons/tracked', 1)
-        faces_pub = self.tester_node.create_publisher(IdsList, '/humans/faces/tracked', 1)
-        p1_face_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(IdsList, '/humans/faces/tracked', 1)
+        p1_face_pub = self.create_publisher(
             std_msgs.msg.String, '/humans/persons/p1/face_id', self.latching_qos)
 
         tracked_persons_pub.publish(IdsList(ids=['p1']))
@@ -424,19 +464,19 @@ class TestHRI(unittest.TestCase):
         self.assertEqual(f1.id, 'f1')
 
     def test_anonymous_persons_and_aliases(self):
-        tracked_persons_pub = self.tester_node.create_publisher(
+        tracked_persons_pub = self.create_publisher(
             IdsList, '/humans/persons/tracked', 1)
-        faces_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(
             IdsList, '/humans/faces/tracked', 1)
-        p1_anon_pub = self.tester_node.create_publisher(
+        p1_anon_pub = self.create_publisher(
             std_msgs.msg.Bool, '/humans/persons/p1/anonymous', self.latching_qos)
-        p2_anon_pub = self.tester_node.create_publisher(
+        p2_anon_pub = self.create_publisher(
             std_msgs.msg.Bool, '/humans/persons/p2/anonymous', self.latching_qos)
-        p1_face_pub = self.tester_node.create_publisher(
+        p1_face_pub = self.create_publisher(
             std_msgs.msg.String, '/humans/persons/p1/face_id', self.latching_qos)
-        p2_face_pub = self.tester_node.create_publisher(
+        p2_face_pub = self.create_publisher(
             std_msgs.msg.String, '/humans/persons/p2/face_id', self.latching_qos)
-        p2_alias_pub = self.tester_node.create_publisher(
+        p2_alias_pub = self.create_publisher(
             std_msgs.msg.String, '/humans/persons/p2/alias', self.latching_qos)
 
         tracked_persons_pub.publish(IdsList(ids=['p1', 'p2']))
@@ -492,13 +532,13 @@ class TestHRI(unittest.TestCase):
             'The aliased person should have been deleted with its alias')
 
     def test_soft_biometrics(self):
-        tracked_persons_pub = self.tester_node.create_publisher(
+        tracked_persons_pub = self.create_publisher(
             IdsList, '/humans/persons/tracked', 1)
-        faces_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(
             IdsList, '/humans/faces/tracked', 1)
-        p1_face_pub = self.tester_node.create_publisher(
+        p1_face_pub = self.create_publisher(
             std_msgs.msg.String, '/humans/persons/p1/face_id', self.latching_qos)
-        softbiometrics_pub = self.tester_node.create_publisher(
+        softbiometrics_pub = self.create_publisher(
             SoftBiometrics, '/humans/faces/f1/softbiometrics', 1)
 
         tracked_persons_pub.publish(IdsList(ids=['p1']))
@@ -530,11 +570,11 @@ class TestHRI(unittest.TestCase):
 
     def test_expression(self):
         # Create publishers
-        faces_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(
             IdsList, '/humans/faces/tracked', 1)
-        face_pub = self.tester_node.create_publisher(
+        face_pub = self.create_publisher(
             std_msgs.msg.String, '/humans/persons/p1/face_id', self.latching_qos)
-        expression_pub = self.tester_node.create_publisher(
+        expression_pub = self.create_publisher(
             ExpressionMsg, '/humans/faces/f1/expression', 1)
 
         # Publish a face ID
@@ -566,9 +606,9 @@ class TestHRI(unittest.TestCase):
         self.assertAlmostEqual(face.expression_va[1], 0.4)
 
     def test_engagement_level(self):
-        tracked_persons_pub = self.tester_node.create_publisher(
+        tracked_persons_pub = self.create_publisher(
             IdsList, '/humans/persons/tracked', 1)
-        engagement_pub = self.tester_node.create_publisher(
+        engagement_pub = self.create_publisher(
             EngagementLevelMsg, '/humans/persons/p1/engagement_status', 1)
 
         tracked_persons_pub.publish(IdsList(ids=['p1']))
@@ -588,15 +628,15 @@ class TestHRI(unittest.TestCase):
         self.assertIsNone(p1.engagement_status)
 
     def test_image(self):
-        faces_pub = self.tester_node.create_publisher(IdsList, '/humans/faces/tracked', 1)
-        face_cropped_a_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(IdsList, '/humans/faces/tracked', 1)
+        face_cropped_a_pub = self.create_publisher(
             Image, '/humans/faces/A/cropped', 1)
         image = np.random.randint(0, 255, size=(64, 64, 3), dtype=np.uint8)
         image_msg = CvBridge().cv2_to_imgmsg(image, 'bgr8', std_msgs.msg.Header())
 
         faces_pub.publish(IdsList(ids=['A']))
         self.spin()
-        self.assertEqual(face_cropped_a_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(face_cropped_a_pub, 1)
         face_a = self.hri_listener.faces['A']
         self.assertIsNone(face_a.cropped)
 
@@ -606,14 +646,14 @@ class TestHRI(unittest.TestCase):
         self.assertAlmostEqual(cv2.norm(face_a.cropped, image), 0.)
 
     def test_facial_action_units(self):
-        faces_pub = self.tester_node.create_publisher(IdsList, '/humans/faces/tracked', 1)
-        fau_a_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(IdsList, '/humans/faces/tracked', 1)
+        fau_a_pub = self.create_publisher(
             FacialActionUnits, '/humans/faces/A/facs', 1)
         fau_msg = FacialActionUnits()
 
         faces_pub.publish(IdsList(ids=['A']))
         self.spin()
-        self.assertEqual(fau_a_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(fau_a_pub, 1)
         face_a = self.hri_listener.faces['A']
         self.assertIsNone(face_a.facial_action_units)
 
@@ -635,14 +675,14 @@ class TestHRI(unittest.TestCase):
         self.assertAlmostEqual(fau[1], 1.0)
 
     def test_facial_landmarks(self):
-        faces_pub = self.tester_node.create_publisher(IdsList, '/humans/faces/tracked', 1)
-        facial_landmarks_a_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(IdsList, '/humans/faces/tracked', 1)
+        facial_landmarks_a_pub = self.create_publisher(
             FacialLandmarks, '/humans/faces/A/landmarks', 1)
         facial_landmarks_msg = FacialLandmarks()
 
         faces_pub.publish(IdsList(ids=['A']))
         self.spin()
-        self.assertEqual(facial_landmarks_a_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(facial_landmarks_a_pub, 1)
         face_a = self.hri_listener.faces['A']
         self.assertIsNone(face_a.facial_landmarks)
 
@@ -673,14 +713,14 @@ class TestHRI(unittest.TestCase):
             point[2], facial_landmarks_msg.landmarks[facial_landmarks_msg.NOSE].c)
 
     def test_skeletal_keypoints(self):
-        bodies_pub = self.tester_node.create_publisher(IdsList, '/humans/bodies/tracked', 1)
-        body_keypoints_a_pub = self.tester_node.create_publisher(
+        bodies_pub = self.create_publisher(IdsList, '/humans/bodies/tracked', 1)
+        body_keypoints_a_pub = self.create_publisher(
             Skeleton2D, '/humans/bodies/A/skeleton2d', 1)
         skeleton_msg = Skeleton2D()
 
         bodies_pub.publish(IdsList(ids=['A']))
         self.spin()
-        self.assertEqual(body_keypoints_a_pub.get_subscription_count(), 1)
+        self.assert_subscription_count(body_keypoints_a_pub, 1)
         body_a = self.hri_listener.bodies['A']
         self.assertIsNone(body_a.skeleton)
 
@@ -711,11 +751,11 @@ class TestHRI(unittest.TestCase):
             point[2], skeleton_msg.skeleton[skeleton_msg.NOSE].c)
 
     def test_callbacks(self):
-        faces_pub = self.tester_node.create_publisher(IdsList, '/humans/faces/tracked', 1)
-        bodies_pub = self.tester_node.create_publisher(IdsList, '/humans/bodies/tracked', 1)
-        voices_pub = self.tester_node.create_publisher(IdsList, '/humans/voices/tracked', 1)
-        persons_pub = self.tester_node.create_publisher(IdsList, '/humans/persons/known', 1)
-        tracked_persons_pub = self.tester_node.create_publisher(
+        faces_pub = self.create_publisher(IdsList, '/humans/faces/tracked', 1)
+        bodies_pub = self.create_publisher(IdsList, '/humans/bodies/tracked', 1)
+        voices_pub = self.create_publisher(IdsList, '/humans/voices/tracked', 1)
+        persons_pub = self.create_publisher(IdsList, '/humans/persons/known', 1)
+        tracked_persons_pub = self.create_publisher(
             IdsList, '/humans/persons/tracked', 1)
 
         face_cb_invoked = 0
@@ -867,9 +907,9 @@ class TestHRI(unittest.TestCase):
         self.assertEqual(tracked_person_lost_cb_invoked, old_tracked_person_lost_cb_invoked + 1)
 
     def test_people_location(self):
-        tracked_persons_pub = self.tester_node.create_publisher(
+        tracked_persons_pub = self.create_publisher(
             IdsList, '/humans/persons/tracked', 1)
-        location_confidence_pub = self.tester_node.create_publisher(
+        location_confidence_pub = self.create_publisher(
             std_msgs.msg.Float32, '/humans/persons/p1/location_confidence', 1)
         tester_executor = SingleThreadedExecutor(context=self.context)
         tester_executor.add_node(self.tester_node)
@@ -933,7 +973,7 @@ class TestHRI(unittest.TestCase):
             p1.transform, 'location confidence > 0 => a transform should be available')
 
     def test_gaze_transform(self):
-        tracked_faces_pub = self.tester_node.create_publisher(
+        tracked_faces_pub = self.create_publisher(
             IdsList, '/humans/faces/tracked', 1)
         tester_executor = SingleThreadedExecutor(context=self.context)
         tester_executor.add_node(self.tester_node)

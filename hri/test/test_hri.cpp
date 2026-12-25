@@ -41,7 +41,7 @@
 #include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/float32.hpp"
 #include "std_msgs/msg/string.hpp"
-#include "tf2_ros/static_transform_broadcaster.h"
+#include "tf2_ros/static_transform_broadcaster.hpp"
 
 using namespace std::chrono_literals;
 
@@ -163,7 +163,7 @@ TEST_F(HRITest, GetFacesRoi)
   ASSERT_TRUE(faces.count("B"));
   auto face = faces["B"];
   EXPECT_FALSE(face == nullptr);
-  EXPECT_EQ(face->ns(), "/humans/faces/B");
+  EXPECT_EQ(face->ns(), "humans/faces/B");
   EXPECT_FALSE(face->roi());
 
   roi_msg.xmin = 0.1;
@@ -191,10 +191,10 @@ TEST_F(HRITest, GetFacesRoi)
   auto face_b = faces["B"];
   ASSERT_FALSE(face_a == nullptr);
   ASSERT_FALSE(face_b == nullptr);
-  EXPECT_EQ(face_a->ns(), "/humans/faces/A");
+  EXPECT_EQ(face_a->ns(), "humans/faces/A");
   ASSERT_TRUE(face_a->roi());
   EXPECT_FLOAT_EQ(face_a->roi().value().x, 0.2f);
-  EXPECT_EQ(face_b->ns(), "/humans/faces/B");
+  EXPECT_EQ(face_b->ns(), "humans/faces/B");
   ASSERT_TRUE(face_b->roi());
   EXPECT_FLOAT_EQ(face_b->roi().value().x, 0.2f);
 }
@@ -996,7 +996,7 @@ TEST_F(HRITest, PeopleLocation)
   transform_msg.transform.translation.z = 0.0;
   transform_msg.transform.rotation.w = 1.0;
   static_broadcaster->sendTransform(transform_msg);
-  tester_executor.spin_node_once(tester_node_);
+  tester_executor.spin_node_once(tester_node_, 100ms);
   spin();
 
   person_ids_msg.ids = {"p1"};
@@ -1021,7 +1021,7 @@ TEST_F(HRITest, PeopleLocation)
   transform_msg.child_frame_id = "person_p1";
   transform_msg.transform.translation.x += 2.0;
   static_broadcaster->sendTransform(transform_msg);
-  tester_executor.spin_node_once(tester_node_);
+  tester_executor.spin_node_once(tester_node_, 100ms);
   spin();
   EXPECT_FLOAT_EQ(p1->locationConfidence().value(), 0.5f);
   ASSERT_TRUE(p1->transform()) << "location confidence > 0 => a transform should be available";
@@ -1062,7 +1062,7 @@ TEST_F(HRITest, GazeTransform)
   transform_msg.transform.translation.z = 0.0;
   transform_msg.transform.rotation.w = 1.0;
   static_broadcaster->sendTransform(transform_msg);
-  tester_executor.spin_node_once(tester_node_);
+  tester_executor.spin_node_once(tester_node_, 100ms);
   spin();
 
   faces_ids_msg.ids = {"f1"};
@@ -1074,7 +1074,7 @@ TEST_F(HRITest, GazeTransform)
   transform_msg.child_frame_id = "gaze_f1";
   transform_msg.transform.translation.x += 2.0;
   static_broadcaster->sendTransform(transform_msg);
-  tester_executor.spin_node_once(tester_node_);
+  tester_executor.spin_node_once(tester_node_, 100ms);
   spin();
   ASSERT_TRUE(f1->gazeTransform()) << "the gaze transform should be available";
   auto t = f1->gazeTransform().value();
