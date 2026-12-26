@@ -163,7 +163,7 @@ TEST_F(HRITest, GetFacesRoi)
   ASSERT_TRUE(faces.count("B"));
   auto face = faces["B"];
   EXPECT_FALSE(face == nullptr);
-  EXPECT_EQ(face->ns(), "/humans/faces/B");
+  EXPECT_EQ(face->ns(), "humans/faces/B");
   EXPECT_FALSE(face->roi());
 
   roi_msg.xmin = 0.1;
@@ -191,10 +191,10 @@ TEST_F(HRITest, GetFacesRoi)
   auto face_b = faces["B"];
   ASSERT_FALSE(face_a == nullptr);
   ASSERT_FALSE(face_b == nullptr);
-  EXPECT_EQ(face_a->ns(), "/humans/faces/A");
+  EXPECT_EQ(face_a->ns(), "humans/faces/A");
   ASSERT_TRUE(face_a->roi());
   EXPECT_FLOAT_EQ(face_a->roi().value().x, 0.2f);
-  EXPECT_EQ(face_b->ns(), "/humans/faces/B");
+  EXPECT_EQ(face_b->ns(), "humans/faces/B");
   ASSERT_TRUE(face_b->roi());
   EXPECT_FLOAT_EQ(face_b->roi().value().x, 0.2f);
 }
